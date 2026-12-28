@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function role(){
+   return request.auth == null ? '' : get(/databases/$(database)/documents/accesos/$(request.auth.uid)).data.role;
+  }
+  function admin(){return role() in ['admin','superadmin'];}
+  function member(){return role() in ['revision','admin','superadmin'];}
+  function textOk(v,n){return v is string && v.size()<=n && v.matches('(?s).*[^[:space:]].*');}
+  match /accesos/{uid} {
+   allow get: if request.auth!=null && (uid==request.auth.uid || role()=='superadmin');
+   allow list: if role()=='superadmin';
+   allow update: if member() && uid==request.auth.uid
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+    && textOk(request.resource.data.name,80);
+   allow create,update: if role()=='superadmin' && uid!=request.auth.uid
+    && request.resource.data.keys().hasOnly(['email','role','name'])
+    && (!('name' in request.resource.data) || textOk(request.resource.data.name,80))
+    && textOk(request.resource.data.email,254)
+    && request.resource.data.role in ['superadmin','admin','revision','inactivo'];
+  }
+  match /empleados/{employee} {
+   allow read: if member();
+   allow create,update: if admin() && request.resource.data.keys().hasOnly(['name','active'])
+    && textOk(request.resource.data.name,80) && request.resource.data.active is bool;
+  }
+  match /dias/{date}/turnos/{key} {
+   function capture(d){
+    return d.keys().hasOnly(['employee','slot','count','items','skus','by','at','rev'])
+     && d.employee.matches('^[a-zA-Z0-9_-]{1,128}$')
+     && d.slot is int && d.slot>=0 && d.slot<4 && key==d.employee+'_'+string(d.slot)
+     && d.by==request.auth.uid && d.at==request.time && d.rev==1
+     && d.count is int && d.count>=0 && d.count<=99999
+     && d.items=={} && d.skus==[]
+     && date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+     && timestamp.date(int(date[0:4]),int(date[5:7]),int(date[8:10])) <= request.time-duration.value(6,'h')
+     && get(/databases/$(database)/documents/empleados/$(d.employee)).data.active==true;
+   }
+   function initial(x,b,a){
+    return x.by==request.auth.uid && x.at==request.time && (
+     (x.state=='B' && x.keys().hasOnly(['state','by','at']) && b.skus==a.skus)
+     || (x.state=='E' && x.keys().hasOnly(['state','by','at','sku','note'])
+       && textOk(x.sku,80) && x.sku==x.sku.upper() && x.sku==x.sku.trim()
+       && textOk(x.note,300) && !(x.sku in a.skus) && b.skus==a.skus.concat([x.sku]))
+    );
+   }
+   function corrected(x,y){
+    return y.state=='E' && x.state=='C' && x.correctedBy==request.auth.uid && x.correctedAt==request.time
+     && x.diff(y).affectedKeys().hasOnly(['state','correctedBy','correctedAt']);
+   }
+   function review(b,a){
+    let k=string(b.last);
+    return b.diff(a).affectedKeys().hasOnly(['last','items','skus','rev'])
+     && b.last is int && b.last>=0 && b.last<a.count && b.rev==a.rev+1
+     && b.items.diff(a.items).affectedKeys().hasOnly([k]) && k in b.items
+     && (k in a.items ? (b.skus==a.skus && corrected(b.items[k],a.items[k])) : initial(b.items[k],b,a));
+   }
+   allow read: if member();
+   allow create: if admin() && capture(request.resource.data);
+   allow update: if member() && review(request.resource.data,resource.data);
+  }
+ }
+}

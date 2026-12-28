@@ -1,0 +1,48 @@
+const {initializeTestEnvironment,assertFails,assertSucceeds}=require('@firebase/rules-unit-testing')
+const {doc,getDoc,setDoc,updateDoc,deleteDoc,serverTimestamp,collection,getDocs}=require('firebase/firestore')
+const fs=require('node:fs')
+async function test(){
+ const env=await initializeTestEnvironment({projectId:'demo-noventia',firestore:{host:'127.0.0.1',port:8193,rules:fs.readFileSync(__dirname+'/../firestore.rules','utf8')}})
+ try{
+ await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore(); for(const role of ['superadmin','admin','revision'])await setDoc(doc(db,'accesos/'+role),{role,email:'demo@example.org'})})
+ const db=u=>env.authenticatedContext(u).firestore(),root=db('superadmin'),a=db('admin'),r=db('revision')
+ const path='dias/2025-01-01/turnos/ana_0',ref=d=>doc(d,path)
+ await assertFails(getDoc(ref(env.unauthenticatedContext().firestore())))
+ await assertFails(getDoc(ref(db('sinPerfil'))))
+ await assertFails(getDocs(collection(r,'accesos')))
+ await assertSucceeds(setDoc(doc(root,'accesos/otro'),{role:'revision',email:'otro@example.org'}))
+ await assertFails(setDoc(doc(a,'accesos/admin'),{role:'superadmin',email:'demo@example.org'}))
+ await setDoc(doc(a,'empleados/ana'),{name:'Ana',active:true})
+ const d={employee:'ana',slot:0,count:2,by:'admin',at:serverTimestamp(),rev:1,items:{},skus:[]}
+ await assertFails(setDoc(ref(r),{...d,by:'revision'}))
+ await assertSucceeds(setDoc(ref(a),d))
+ await assertFails(setDoc(ref(a),d))
+ await assertFails(updateDoc(ref(root),{count:5}))
+ const b={state:'B',by:'revision',at:serverTimestamp()},e={...b,state:'E',note:'Color',sku:'NV1'}
+ const save=(last,rev,x,skus)=>updateDoc(ref(r),{last,rev,['items.'+last]:x,skus})
+ await assertFails(save(2,2,b,[]))
+ await assertFails(updateDoc(ref(r),{last:0,rev:2,items:{0:b,1:b}}))
+ await assertSucceeds(save(0,2,e,['NV1']))
+ await assertFails(save(1,3,e,['NV1','NV1']))
+ await assertSucceeds(save(1,3,b,['NV1']))
+ const items=(await getDoc(ref(r))).data().items
+ await assertFails(save(1,4,e,['NV1','NV1']))
+ const c={...items[0],state:'C',correctedBy:'revision',correctedAt:serverTimestamp()}
+ await assertFails(save(0,4,{...c,note:'cambio'},['NV1']))
+ await assertSucceeds(save(0,4,c,['NV1']))
+ await assertFails(save(0,5,e,['NV1']))
+ await assertFails(deleteDoc(ref(root)))
+ await assertSucceeds(updateDoc(doc(root,'accesos/otro'),{name:'Usuario Nuevo'}))
+ await assertSucceeds(updateDoc(doc(root,'accesos/superadmin'),{name:'Admin'}))
+ await assertFails(updateDoc(doc(root,'accesos/superadmin'),{role:'inactivo'}))
+ await assertFails(updateDoc(doc(a,'accesos/otro'),{role:'inactivo'}))
+ await assertFails(updateDoc(doc(root,'accesos/otro'),{password:'test'}))
+ await assertSucceeds(updateDoc(doc(root,'accesos/revision'),{role:'inactivo'}))
+ await assertFails(getDoc(ref(r)))
+ await assertSucceeds(getDoc(ref(root)))
+ await assertSucceeds(updateDoc(doc(root,'accesos/revision'),{role:'revision'}))
+ await assertSucceeds(getDoc(ref(r)))
+ console.log('Reglas OK')
+ }finally{await env.cleanup()}
+}
+test().catch(e=>{console.error(e);process.exitCode=1})
